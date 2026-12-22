@@ -67,20 +67,59 @@ def collect(store, zipcode, watch, pages):
             if len(found) < 24:
                 break
 
+RECHECK = 10  # earlier leads looked up again each day (1 search credit each)
+
+def check(p, old, today):
+    """Return (price, points, why, record) from an item's history."""
+    if not isinstance(old, dict):
+        old = {"price": old} if old else {}
+    price, last = p.get("price"), old.get("price")
+    if not isinstance(price, (int, float)):
+        if old.get("flagged"):
+            return last, 70, "price disappeared since it was a lead: scan in store", {**old, "checked": today}
+        return None
+    since = old.get("since", today) if price == last else today
+    points, why = score(price, p.get("price_was"), last)
+    if last and round(last * 100) % 100 == 6 and round(price * 100) % 100 == 3:
+        points, why = points + 30, why + "; moved from .06 to .03"
+    days = (datetime.fromisoformat(today) - datetime.fromisoformat(since)).days
+    if points and days >= 14:
+        points, why = points + 10, why + f"; same price {days} days"
+    stock = (p.get("pickup") or {}).get("quantity")
+    if points and stock is not None:
+        why += f"; stock shown: {stock}"
+    return price, points, why, {"price": price, "since": since, "checked": today,
+                                "flagged": points > 0, "title": p.get("title") or old.get("title", ""),
+                                "link": p.get("link") or old.get("link", "")}
+
 def run(store, zipcode, watch, pages):
     history, rows, seen = load(HISTORY, {}), [], set()
-    for p in collect(store, zipcode, watch, pages):
-        pid, price = str(p.get("product_id", "")), p.get("price")
-        if not pid or pid in seen or not isinstance(price, (int, float)):
-            continue
-        seen.add(pid)
+    today = datetime.now().date().isoformat()
+
+    def add(pid, p):
         key = f"{store}:{pid}"
-        points, why = score(price, p.get("price_was"), history.get(key))
-        history[key] = price
+        result = check(p, history.get(key), today)
+        if not result:
+            return
+        price, points, why, record = result
+        seen.add(pid)
+        history[key] = record
         if points or watch:
-            rows.append([points, f"{price:.2f}", p.get("title", ""), pid, why, p.get("link", "")])
+            rows.append([points, f"{price:.2f}", record.get("title", ""), pid, why, record.get("link", "")])
+
+    for p in collect(store, zipcode, watch, pages):
+        pid = str(p.get("product_id", ""))
+        if pid and pid not in seen:
+            add(pid, p)
     if not seen:
         raise RuntimeError("Every search came back empty, so no list was made.")
+    old = [(v.get("checked", ""), k.split(":", 1)[1]) for k, v in history.items()
+           if k.startswith(f"{store}:") and isinstance(v, dict) and v.get("flagged")]
+    for _, pid in sorted(x for x in old if x[1] not in seen)[:0 if watch else RECHECK]:
+        found = api({"engine": "home_depot_product", "product_id": pid, "store_id": store,
+                     "delivery_zip": zipcode}).get("product_results")
+        if found:
+            add(pid, found)
     rows.sort(key=lambda r: -r[0])
     HISTORY.write_text(json.dumps(history))
     with RESULTS.open("w", newline="", encoding="utf-8") as f:
