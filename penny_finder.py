@@ -27,6 +27,9 @@ def api(params):
                      params={**params, "api_key": os.environ["SERPAPI_KEY"]}, timeout=60)
     r.raise_for_status()
     data = r.json()
+    if "hasn't returned any results" in data.get("error", ""):
+        print("No results:", params.get("q") or params.get("product_id"))
+        return {}
     if "error" in data:
         raise RuntimeError(data["error"])
     return data
@@ -59,6 +62,7 @@ def collect(store, zipcode, watch, pages):
     for term in TERMS:
         for page in range(pages):
             found = api({**base, "engine": "home_depot", "q": term, "nao": page * 24}).get("products", [])
+            print(f"{term}: {len(found)} results")
             yield from found
             if len(found) < 24:
                 break
@@ -75,6 +79,8 @@ def run(store, zipcode, watch, pages):
         history[key] = price
         if points or watch:
             rows.append([points, f"{price:.2f}", p.get("title", ""), pid, why, p.get("link", "")])
+    if not seen:
+        raise RuntimeError("Every search came back empty, so no list was made.")
     rows.sort(key=lambda r: -r[0])
     HISTORY.write_text(json.dumps(history))
     with RESULTS.open("w", newline="", encoding="utf-8") as f:
