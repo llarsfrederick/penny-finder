@@ -159,7 +159,17 @@ def run(store, zipcode, watch, pages):
         print(f"  [{points:>3}] ${price}  {title[:60]}  #{pid}  {why}")
     return "\n".join(report), rows
 
-STORE_NAMES = {"4138": "Lower Paxton", "4113": "Swatara", "4120": "Mechanicsburg", "4149": "Carlisle"}
+STORE_NAMES = {"4138": "Lower Paxton", "4113": "Swatara", "4120": "Mechanicsburg", "4149": "Carlisle",
+               "4141": "Lebanon", "4125": "York", "4131": "Lancaster", "4168": "Hanover",
+               "4177": "New Freedom", "4110": "Wyomissing", "4185": "Saint Clair"}
+ROTATE = 2  # farther stores checked per day, on top of the "daily" ones
+
+def todays(lines, day):
+    """All stores marked daily, plus the next few of the others."""
+    daily = [l for l in lines if "daily" in l[2:]]
+    rest = [l for l in lines if "daily" not in l[2:]]
+    start = day * ROTATE
+    return daily + [rest[(start + i) % len(rest)] for i in range(min(ROTATE, len(rest)))]
 
 def combined(items, failed):
     """One entry per item, listing every store that has it."""
@@ -206,7 +216,8 @@ def run_all(targets, watch, pages):
         w = csv.writer(f)
         w.writerow(["store", "score", "price", "title", "internet_number", "why", "link"])
         w.writerows(rows)
-    (HERE / "report.md").write_text(combined(items, failed), encoding="utf-8")
+    checked = "Stores checked today: " + ", ".join(STORE_NAMES.get(s, s) for s, _ in targets)
+    (HERE / "report.md").write_text((checked + "\n\n" + combined(items, failed))[:64000], encoding="utf-8")
 
 def main():
     a = argparse.ArgumentParser()
@@ -230,8 +241,12 @@ def main():
     listing = HERE / "mystores.txt"
     if listing.exists() and not args.store:
         lines = [l.replace(",", " ").split() for l in listing.read_text().splitlines()]
-        targets = [(l[0], l[1] if len(l) > 1 else args.zip) for l in lines if l] or targets
+    else:
+        lines = []
     while True:
+        if any(lines):
+            picked = todays([l for l in lines if l], datetime.now().date().toordinal())
+            targets = [(l[0], l[1] if len(l) > 1 else args.zip) for l in picked]
         run_all(targets, watch, args.pages)
         if not args.every:
             break
