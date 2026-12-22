@@ -88,7 +88,9 @@ def check(p, old, today):
     stock = (p.get("pickup") or {}).get("quantity")
     if points and stock is not None:
         why += f"; stock shown: {stock}"
-    return price, points, why, {"price": price, "since": since, "checked": today,
+    first = old.get("first") or (old.get("since") if old.get("flagged") else None)
+    return price, points, why, {"first": first or (today if points > 0 else None),
+            "price": price, "since": since, "checked": today,
                                 "flagged": points > 0, "title": p.get("title") or old.get("title", ""),
                                 "link": p.get("link") or old.get("link", "")}
 
@@ -122,10 +124,6 @@ def run(store, zipcode, watch, pages):
             add(pid, found)
     rows.sort(key=lambda r: -r[0])
     HISTORY.write_text(json.dumps(history))
-    with RESULTS.open("w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["score", "price", "title", "internet_number", "why", "link"])
-        w.writerows(rows)
     def line(r):
         return f"- **${r[1]}** [{r[2][:70].replace('[','(').replace(']',')')}]({r[5]}) (#{r[3]}) {r[4]}"
     drops = [r for r in rows if "dropped" in r[4]]
@@ -133,10 +131,56 @@ def run(store, zipcode, watch, pages):
     report = ["## Price drops since last check", *([line(r) for r in drops[:25]] or ["None today."]),
               "", "## Other possible leads", *([line(r) for r in others[:40]] or ["None today."]),
               "", f"Store {store}, {len(seen)} items checked. Verify prices in store."]
-    (HERE / "report.md").write_text("\n".join(report), encoding="utf-8")
     print(f"\n{datetime.now():%m/%d %H:%M} store {store}: {len(seen)} checked, {len(rows)} listed -> {RESULTS.name}")
     for points, price, title, pid, why, _ in rows[:15]:
         print(f"  [{points:>3}] ${price}  {title[:60]}  #{pid}  {why}")
+    return "\n".join(report), rows
+
+STORE_NAMES = {"4138": "Lower Paxton", "4113": "Swatara", "4120": "Mechanicsburg", "4149": "Carlisle"}
+
+def combined(items, failed):
+    """One entry per item, listing every store that has it."""
+    sections = {"New today": [], "Price drops": [], "Seen before": []}
+    for pid, hits in sorted(items.items(), key=lambda kv: -max(h["score"] for h in kv[1])):
+        title = hits[0]["title"][:70].replace("[", "(").replace("]", ")")
+        text = f"- [{title}]({hits[0]['link']}) (#{pid})"
+        for h in hits:
+            name = STORE_NAMES.get(h["store"], "Store " + h["store"])
+            text += f"\n  - {name}: **${h['price']}** {h['why']}"
+        if all(h["new"] for h in hits):
+            sections["New today"].append(text)
+        elif any("dropped" in h["why"] for h in hits):
+            sections["Price drops"].append(text)
+        else:
+            sections["Seen before"].append(text)
+    out = failed + ["Verify prices in store."]
+    for name, lines in sections.items():
+        out += ["", f"## {name} ({len(lines)})", *(lines[:40] or ["None today."])]
+    return "\n".join(out)[:64000]
+
+def run_all(targets, watch, pages):
+    items, rows, failed = {}, [], []
+    today = datetime.now().date().isoformat()
+    for store, zipcode in targets:
+        try:
+            _, found = run(store, zipcode, watch, pages)
+        except Exception as e:
+            failed.append(f"Store {store} failed: " + str(e).replace(os.environ["SERPAPI_KEY"], "***"))
+            print(failed[-1])
+            continue
+        history = load(HISTORY, {})
+        for points, price, title, pid, why, link in found:
+            rows.append([store, points, price, title, pid, why, link])
+            new = history.get(f"{store}:{pid}", {}).get("first") == today
+            items.setdefault(pid, []).append({"store": store, "score": points, "price": price,
+                                              "title": title, "why": why, "link": link, "new": new})
+    if len(failed) == len(targets):
+        sys.exit("No store returned a list.")
+    with RESULTS.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["store", "score", "price", "title", "internet_number", "why", "link"])
+        w.writerows(rows)
+    (HERE / "report.md").write_text(combined(items, failed), encoding="utf-8")
 
 def main():
     a = argparse.ArgumentParser()
@@ -156,13 +200,13 @@ def main():
     if "SERPAPI_KEY" not in os.environ:
         sys.exit("Set SERPAPI_KEY first.")
     watch = [l.strip() for l in open(args.watch) if l.strip()] if args.watch else None
+    targets = [(store, args.zip)]
+    listing = HERE / "mystores.txt"
+    if listing.exists() and not args.store:
+        lines = [l.replace(",", " ").split() for l in listing.read_text().splitlines()]
+        targets = [(l[0], l[1] if len(l) > 1 else args.zip) for l in lines if l] or targets
     while True:
-        try:
-            run(store, args.zip, watch, args.pages)
-        except Exception as e:
-            if not args.every:
-                raise
-            print("Run failed:", str(e).replace(os.environ["SERPAPI_KEY"], "***"))
+        run_all(targets, watch, args.pages)
         if not args.every:
             break
         time.sleep(args.every * 3600)
