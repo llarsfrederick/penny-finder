@@ -9,7 +9,7 @@ Use:    python penny_finder.py                          # Lower Paxton, 17112
         python penny_finder.py --watch skus.txt         # one Internet # per line
         python penny_finder.py --every 12               # repeat every 12 hours
 """
-import argparse, csv, json, os, sys, time
+import argparse, csv, json, os, re, sys, time
 from datetime import datetime
 from pathlib import Path
 
@@ -17,6 +17,28 @@ HERE = Path(__file__).resolve().parent
 STORES, HISTORY, RESULTS = HERE / "stores.json", HERE / "history.json", HERE / "results.csv"
 TERMS = ["clearance", "seasonal christmas", "christmas lights", "discontinued",
          "tools clearance", "lighting clearance", "garden clearance", "hardware clearance"]
+
+# Rough department guesses from words in the title. Order matters: first match wins.
+AREAS = [
+    (r"christmas|holiday|wreath|garland|ornament|inflatable", "Seasonal area / Garden Center"),
+    (r"patio|grill|planter|mower|trimmer|blower|hose|soil|garden|solar|path light|landscape", "Garden Center / outside"),
+    (r"drill|saw|wrench|socket|hammer|tool|battery|sander", "Tools"),
+    (r"light|lamp|chandelier|sconce|ceiling fan|bulb", "Lighting / Electrical"),
+    (r"faucet|toilet|shower|sink|valve|pipe|water heater", "Plumbing / Bath"),
+    (r"paint|stain|caulk|primer|sealant", "Paint"),
+    (r"screw|nail|anchor|hinge|lock|knob|bolt", "Hardware"),
+    (r"tile|floor|rug|vinyl plank", "Flooring"),
+]
+
+def location(p):
+    if p.get("aisle"):
+        bay = f", bay {p['bay']}" if p.get("bay") else ""
+        return f"Aisle {p['aisle']}{bay} (from store data)"
+    title = str(p.get("title", "")).lower()
+    for words, area in AREAS:
+        if re.search(rf"\b(?:{words})", title):
+            return f"ESTIMATE: {area}"
+    return "ESTIMATE: unknown, check the clearance endcaps"
 
 def load(path, default):
     return json.loads(path.read_text()) if path.exists() else default
@@ -92,6 +114,7 @@ def check(p, old, today):
     return price, points, why, {"first": first or (today if points > 0 else None),
             "price": price, "since": since, "checked": today,
                                 "flagged": points > 0, "title": p.get("title") or old.get("title", ""),
+                                "where": location(p) if p.get("title") or p.get("aisle") else old.get("where", ""),
                                 "link": p.get("link") or old.get("link", "")}
 
 def run(store, zipcode, watch, pages):
@@ -171,7 +194,10 @@ def run_all(targets, watch, pages):
         history = load(HISTORY, {})
         for points, price, title, pid, why, link in found:
             rows.append([store, points, price, title, pid, why, link])
-            new = history.get(f"{store}:{pid}", {}).get("first") == today
+            saved = history.get(f"{store}:{pid}", {})
+            new = saved.get("first") == today
+            where = saved.get("where") or location({"title": title})
+            why = f"{why}\n    - Where: {where}"
             items.setdefault(pid, []).append({"store": store, "score": points, "price": price,
                                               "title": title, "why": why, "link": link, "new": new})
     if len(failed) == len(targets):
