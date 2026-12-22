@@ -1,0 +1,30 @@
+name: Check a SKU
+on:
+  workflow_dispatch:
+    inputs:
+      number:
+        description: "Store SKU, Internet # or barcode"
+        required: true
+        type: string
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python lookup.py "$NUMBER"
+        env:
+          NUMBER: ${{ inputs.number }}
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
+      - name: Send the answer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '\n\n@%s\n' "$GITHUB_REPOSITORY_OWNER" >> lookup.md
+          gh issue create --title "SKU check $(cat number.txt)" --body-file lookup.md
